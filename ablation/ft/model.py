@@ -187,6 +187,12 @@ class LoraHalluModel(nn.Module):
         ).to(_dev)
 
         with self.maybe_autocast():
+            eos_id = self.tokenizer.eos_token_id
+            eos_ids = eos_id if isinstance(eos_id, list) else [eos_id]
+            end_of_turn_id = self.tokenizer.convert_tokens_to_ids('<end_of_turn>')
+            if isinstance(end_of_turn_id, int) and end_of_turn_id >= 0 and end_of_turn_id not in eos_ids:
+                eos_ids = eos_ids + [end_of_turn_id]
+
             output_ids = self.llm.generate(
                 input_ids=enc.input_ids,
                 attention_mask=enc.attention_mask,
@@ -196,10 +202,15 @@ class LoraHalluModel(nn.Module):
                 top_p=None,
                 use_cache=True,
                 pad_token_id=self.tokenizer.pad_token_id,
+                eos_token_id=eos_ids,
             )
 
         new_ids = output_ids[:, enc.input_ids.shape[1]:]
-        preds = self.tokenizer.batch_decode(new_ids, skip_special_tokens=True)
+        preds = self.tokenizer.batch_decode(new_ids, skip_special_tokens=False)
+        preds = [
+            p.replace('<pad>', '').replace('<eos>', '').replace('<end_of_turn>', '').strip()
+            for p in preds
+        ]
         return {
             'id': batch['id'],
             'pred': preds,

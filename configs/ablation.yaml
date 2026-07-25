@@ -14,11 +14,11 @@ ablation:
       output_filename: "gemma_3_4b_kg.parquet"
       # 需要处理的数据集列表（与 data/ 下子目录名一致）
       datasets:
-        - AggreFact-CNN
-        - AggreFact-XSum
-        - TofuEval-MediaSum
-        - summeval
-        - minicheck
+        # - AggreFact-CNN
+        # - AggreFact-XSum
+        # - TofuEval-MediaSum
+        # - summeval
+        # - minicheck
         - ExpertQA
         - LFQA
         - SCIFACT
@@ -116,11 +116,11 @@ ablation:
       data_root: "../data"
       output_filename: "gemma_3_4b_ft.parquet"
       datasets:
-        - AggreFact-CNN
-        - AggreFact-XSum
-        - TofuEval-MediaSum
-        - summeval
-        - minicheck
+        # - AggreFact-CNN
+        # - AggreFact-XSum
+        # - TofuEval-MediaSum
+        # - summeval
+        # - minicheck
         - ExpertQA
         - LFQA
         - SCIFACT
@@ -131,7 +131,7 @@ ablation:
       attn_implementation: "sdpa"
       system_prompt_path: "../prompts/hallu_detect/system_prompt.txt"
       user_prompt_path: "../prompts/hallu_detect/user_prompt.txt"
-      max_txt_len: 30000
+      max_txt_len: 10240
       max_new_tokens: 2
 
     lora:
@@ -145,15 +145,15 @@ ablation:
         - "o_proj"
 
     training:
-      gpu_ids: "0"
+      gpu_ids: "0,1"
       mixed_precision: "bf16"
       seed: 42
       num_epochs: 2
-      batch_size: 1
-      eval_batch_size: 4
-      grad_accum_steps: 16
+      batch_size: 4
+      eval_batch_size: 16
+      grad_accum_steps: 2
       num_workers: 2
-      lr: 3.0e-6
+      lr: 5.0e-6
       weight_decay: 0.0
       warmup_ratio: 0.1
       patience: 3
@@ -163,8 +163,8 @@ ablation:
       val_sample_size: 300
 
     infer:
-      gpu_ids: "0"
-      batch_size: 1
-      num_workers: 1
+      gpu_ids: "0,1"
+      batch_size: 2
+      num_workers: 2
       test_limit: 0
 

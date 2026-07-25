@@ -6,7 +6,7 @@ graph_match:
     val_file: "../data/minicheck/data_with_graph/gemma_26b_tk/val.parquet"
     val_embed_file: "../data/embeddings/Qwen3-Embedding-0.6B/minicheck/gemma_26b_tk/val.pt"
     data_root: "../data"
-    output_filename: "gemma3_1b.parquet"
+    output_filename: "gemma_3_4b.parquet"
     datasets:
       - AggreFact-CNN
       - AggreFact-XSum
@@ -19,13 +19,13 @@ graph_match:
       - WiCE
 
   model:
-    llm_model_path: "../models/llms/gemma-3-1b-it"
+    llm_model_path: "../models/llms/gemma-3-4b-it"
     attn_implementation: "eager"   # Macro SA bias 注入需要 eager attention
     system_prompt_path: "../prompts/hallu_detect/system_prompt.txt"
     embed_model_path: "../models/embeddings/Qwen3-Embedding-0.6B"
-    inject_layer: 12          # Gemma3-1B 共 26 层，约中间偏后（原 Qwen3-4B 36 层时用 18）
+    inject_layer: 16          # Gemma3-1B 共 26 层，约中间偏后（原 Qwen3-4B 36 层时用 18）
     cross_attn_heads: 8       # hidden_size=1152，8 头可整除
-    max_txt_len: 30000
+    max_txt_len: 10240
     max_new_tokens: 2
 
   gmn:
@@ -48,13 +48,13 @@ graph_match:
       # - "down_proj"
 
   training:
-    gpu_ids: "0"
+    gpu_ids: "0,1"
     mixed_precision: "bf16"
     seed: 42
     num_epochs: 2
-    batch_size: 1
-    eval_batch_size: 8
-    grad_accum_steps: 16
+    batch_size: 4
+    eval_batch_size: 16
+    grad_accum_steps: 2
     num_workers: 2
     lora_lr: 5.0e-6
     graph_lr: 5.0e-5
@@ -65,14 +65,14 @@ graph_match:
     weight_decay: 0.1
     warmup_ratio: 0.1
     patience: 3
-    output_dir: "../models/graph_match"
-    log_dir: "../log/graph_match"
+    output_dir: "../models/graph_match/gemma4b"
+    log_dir: "../log/graph_match/gemma4b"
     val_sample: false
     val_sample_size: 300
     train_target: "answer_only"
 
   infer:
-    gpu_ids: "0"
-    batch_size: 1
-    num_workers: 1
+    gpu_ids: "0,1"
+    batch_size: 2
+    num_workers: 2
     test_limit: 0

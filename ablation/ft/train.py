@@ -68,22 +68,46 @@ def teardown_train_log(log_file, orig_stdout):
 
 
 @torch.no_grad()
-def validate(model, loader, device, accelerator):
+def validate(model, val_ds, batch_size, num_workers, accelerator):
+    """仅在主进程跑完整验证，避免多卡 generative eval 的 gather 虚低 parse_rate。"""
     model.eval()
-    all_preds, all_labels = [], []
-    for batch in tqdm(loader, desc='  [Val]', leave=False, disable=not accelerator.is_main_process):
-        result = accelerator.unwrap_model(model).inference(batch)
-        pred_tensor = torch.tensor(
-            [parse_binary_pred(p) for p in result['pred']], dtype=torch.long, device=device
-        )
-        label_tensor = torch.tensor([int(l) for l in result['label']], dtype=torch.long, device=device)
-        all_preds.extend(accelerator.gather_for_metrics(pred_tensor).cpu().tolist())
-        all_labels.extend(accelerator.gather_for_metrics(label_tensor).cpu().tolist())
+    accelerator.wait_for_everyone()
 
-    valid = [(p, l) for p, l in zip(all_preds, all_labels) if p != -1]
-    bacc = compute_bacc([p for p, _ in valid], [l for _, l in valid]) if valid else 0.0
+    metrics = torch.zeros(2, device=accelerator.device)  # bacc, parse_rate
+    if accelerator.is_main_process:
+        loader = DataLoader(
+            val_ds,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            collate_fn=text_collate_fn,
+            pin_memory=True,
+        )
+        m = accelerator.unwrap_model(model)
+        all_preds, all_labels, raw_fail = [], [], []
+        for batch in tqdm(loader, desc='  [Val]', leave=False):
+            result = m.inference(batch)
+            for p, lab in zip(result['pred'], result['label']):
+                pred = parse_binary_pred(p)
+                all_preds.append(pred)
+                all_labels.append(int(lab))
+                if pred == -1 and len(raw_fail) < 5:
+                    raw_fail.append(repr(p))
+
+        valid = [(p, l) for p, l in zip(all_preds, all_labels) if p != -1]
+        bacc = compute_bacc([p for p, _ in valid], [l for _, l in valid]) if valid else 0.0
+        parse_rate = len(valid) / max(len(all_preds), 1)
+        metrics[0] = bacc
+        metrics[1] = parse_rate
+        if raw_fail:
+            print(f'  [Val] 无法解析样例 (最多5条): {raw_fail}')
+
+    if accelerator.num_processes > 1:
+        import torch.distributed as dist
+        dist.broadcast(metrics, src=0)
+
     model.train()
-    return bacc, len(valid) / max(len(all_preds), 1)
+    return float(metrics[0].item()), float(metrics[1].item())
 
 
 def train():
@@ -95,9 +119,10 @@ def train():
     config = load_config(config_path)
     data_cfg, model_cfg, train_cfg = config['data'], config['model'], config['training']
 
-    gpu_ids = train_cfg.get('gpu_ids')
-    if gpu_ids:
-        os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_ids)
+    if not any(k in os.environ for k in ('RANK', 'LOCAL_RANK', 'WORLD_SIZE')):
+        gpu_ids = train_cfg.get('gpu_ids')
+        if gpu_ids:
+            os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_ids)
     seed_everything(train_cfg.get('seed', 42))
 
     train_file = resolve_path(data_cfg['train_file'])
@@ -110,7 +135,7 @@ def train():
     accelerator = Accelerator(
         gradient_accumulation_steps=grad_accum,
         mixed_precision=train_cfg.get('mixed_precision', 'bf16'),
-        kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=False)],
+        kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=True)],
     )
     if accelerator.is_main_process:
         os.makedirs(output_dir, exist_ok=True)
@@ -140,12 +165,9 @@ def train():
             accelerator.print(f'[Dataset] 验证集采样: {n}/{total_val}')
 
         workers = resolve_num_workers(train_cfg.get('num_workers', 2))
+        eval_batch_size = train_cfg.get('eval_batch_size', 4)
         train_loader = DataLoader(
             train_ds, batch_size=train_cfg.get('batch_size', 1), shuffle=True,
-            num_workers=workers, collate_fn=text_collate_fn, pin_memory=True,
-        )
-        val_loader = DataLoader(
-            val_ds, batch_size=train_cfg.get('eval_batch_size', 4), shuffle=False,
             num_workers=workers, collate_fn=text_collate_fn, pin_memory=True,
         )
 
@@ -157,8 +179,8 @@ def train():
             weight_decay=train_cfg.get('weight_decay', 0.0),
         )
 
-        model, optimizer, train_loader, val_loader = accelerator.prepare(
-            model, optimizer, train_loader, val_loader
+        model, optimizer, train_loader = accelerator.prepare(
+            model, optimizer, train_loader
         )
 
         num_epochs = train_cfg.get('num_epochs', 1)
@@ -205,7 +227,9 @@ def train():
             n = len(train_loader)
             accelerator.print(f'\nEpoch {epoch:02d} | train_loss={epoch_loss / n:.4f}')
 
-            bacc, parse_rate = validate(model, val_loader, accelerator.device, accelerator)
+            bacc, parse_rate = validate(
+                model, val_ds, eval_batch_size, workers, accelerator
+            )
             accelerator.print(f'         | val_BAcc={bacc:.4f}  parse_rate={parse_rate:.2%}')
 
             if accelerator.is_main_process:
@@ -243,6 +267,12 @@ def train():
     finally:
         if accelerator.is_main_process:
             teardown_train_log(log_file, orig_stdout)
+        try:
+            accelerator.wait_for_everyone()
+        except Exception:
+            pass
+        if torch.distributed.is_initialized():
+            torch.distributed.destroy_process_group()
 
 
 if __name__ == '__main__':

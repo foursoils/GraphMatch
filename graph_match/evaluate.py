@@ -40,14 +40,19 @@ def _verify_lora_loaded(model, lora_dir: str) -> bool:
     if not os.path.exists(adapter_path):
         return False
     with safe_open(adapter_path, framework='pt') as f:
-        saved_keys = [k for k in f.keys() if k.endswith('.lora_A.weight')]
+        # 优先匹配 language_model 路径，避免误用 vision tower（hidden=1152）
+        saved_keys = [k for k in f.keys() if k.endswith('.lora_A.weight') and 'language_model' in k]
+        if not saved_keys:
+            saved_keys = [k for k in f.keys() if k.endswith('.lora_A.weight') and 'vision' not in k]
         if not saved_keys:
             return False
         saved_key, saved = saved_keys[0], f.get_tensor(saved_keys[0])
     suffix = saved_key.split('layers.', 1)[-1] if 'layers.' in saved_key else saved_key
     model_keys = [
         k for k in model.llm.state_dict()
-        if k.endswith(suffix) or k.endswith(suffix.replace('.weight', '.default.weight'))
+        if ('language_model' in k or 'vision' not in k)
+        and (k.endswith(suffix) or k.endswith(suffix.replace('.weight', '.default.weight')))
+        and model.llm.state_dict()[k].shape == saved.shape
     ]
     if not model_keys:
         return False
@@ -166,9 +171,10 @@ def main():
         config['data'], config['model'], config['training'], config['infer']
     )
 
-    gpu_ids = infer_cfg.get('gpu_ids')
-    if gpu_ids:
-        os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_ids)
+    if not any(k in os.environ for k in ('RANK', 'LOCAL_RANK', 'WORLD_SIZE')):
+        gpu_ids = infer_cfg.get('gpu_ids')
+        if gpu_ids:
+            os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_ids)
     configure_dist_process_logging()
 
     accelerator = Accelerator(kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=False)])
@@ -185,7 +191,7 @@ def main():
 
     embed_path = resolve_path(model_cfg['embed_model_path'])
     data_root = resolve_path(data_cfg['data_root'])
-    out_fname = data_cfg.get('output_filename', 'gemma3_1b.parquet')
+    out_fname = data_cfg.get('output_filename', 'gemma3_4b.parquet')
     datasets = [args.dataset] if args.dataset else data_cfg.get('datasets', [])
 
     for ds_name in datasets:
@@ -216,6 +222,10 @@ def main():
 
     if accelerator.is_main_process:
         print('\n[All Done]')
+
+    accelerator.wait_for_everyone()
+    if torch.distributed.is_initialized():
+        torch.distributed.destroy_process_group()
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 """
 graph_match - 模型模块（LLM 版 GraphMatch）
 ============================================
-默认 Backbone：Gemma-3-1b-it + LoRA
+默认 Backbone：Gemma-3-4b-it + LoRA
 
   Layer k:
     Self-Attn  ── Macro: 图差异 Δg → SA logits bias（Softmax 前）
@@ -81,9 +81,15 @@ class GraphMacroBias(nn.Module):
         self.alpha_macro = nn.Parameter(torch.zeros(1))
 
     def compute_bias(self, delta_g: torch.Tensor, key_states: torch.Tensor):
-        """key_states: [B, H, L, D]（RoPE 后）；返回 [B, H, 1, L] 或 None。"""
+        """key_states: [B, H, L, D]（RoPE 后）；返回 [B, H, 1, L] 或 None。
+
+        训练时即使 alpha≈0 也走完整计算，保证 gate / head_projs 在计算图中（DDP 需要）。
+        推理时 alpha≈0 可跳过以省算力。
+        """
+        if delta_g is None:
+            return None
         gate = torch.tanh(self.alpha_macro)
-        if gate.abs() < self._GATE_EPS or delta_g is None:
+        if not self.training and gate.abs() < self._GATE_EPS:
             return None
         _, H, _, D = key_states.shape
         scale = D ** -0.5
@@ -128,7 +134,9 @@ class GraphCrossAttnLayer(nn.Module):
         key_padding_mask: torch.Tensor = None,  # [B, N] True=padding
     ) -> torch.Tensor:
         gate = torch.tanh(self.alpha_micro)
-        if gate.abs() < self._GATE_EPS:
+        # 推理且 gate≈0：恒等短路。训练时必须走完整路径，否则 alpha/CrossAttn
+        # 不进计算图，DDP 会报 unused parameters，且 gate 永远无法学到非零。
+        if not self.training and gate.abs() < self._GATE_EPS:
             return hidden_states
 
         attn_out, _ = self.cross_attn(
@@ -146,7 +154,7 @@ class GraphCrossAttnLayer(nn.Module):
 
 class LLMGraphModel(nn.Module):
     """
-    Gemma-3-1b-it + LoRA + GMN + 双尺度中间层注入（Macro SA bias + Micro Cross-Attn）。
+    Gemma-3-4b-it + LoRA + GMN + 双尺度中间层注入（Macro SA bias + Micro Cross-Attn）。
 
     训练：forward(batch) → (total_loss, lm_loss, aux_loss)
     推理：inference(batch) → {'id', 'pred', 'label'}
@@ -161,7 +169,7 @@ class LLMGraphModel(nn.Module):
 
         self.max_txt_len      = model_cfg.get('max_txt_len', 1024)
         self.max_new_tokens   = model_cfg.get('max_new_tokens', 6)
-        self.inject_layer     = model_cfg.get('inject_layer', 12)
+        self.inject_layer     = model_cfg.get('inject_layer', 16)
         self.cross_attn_heads = model_cfg.get('cross_attn_heads', 8)
 
         self.aux_lambda_max           = train_cfg.get('aux_lambda', 0.5)
@@ -325,13 +333,22 @@ class LLMGraphModel(nn.Module):
     # -----------------------------------------------------------------------
 
     def _get_transformer_layers(self):
-        """获取 LLM 底层 transformer 层列表（兼容 LoRA 包装）。"""
+        """获取 LLM 底层 transformer 层列表（兼容 LoRA / 多模态 Gemma3）。"""
         base = self.llm
         # peft 包装后需要通过 base_model.model 访问
         for attr in ['base_model', 'model']:
             if hasattr(base, attr):
                 base = getattr(base, attr)
-        # Qwen3 / Gemma3+PEFT: model.model.layers；Gemma3 裸模型: model.layers
+        # 多模态 Gemma3: Gemma3ForConditionalGeneration.model.language_model.layers
+        if (
+            hasattr(base, 'model')
+            and hasattr(base.model, 'language_model')
+            and hasattr(base.model.language_model, 'layers')
+        ):
+            return base.model.language_model.layers
+        if hasattr(base, 'language_model') and hasattr(base.language_model, 'layers'):
+            return base.language_model.layers
+        # 纯文本 Causal LM / Qwen: model.model.layers 或 model.layers
         if hasattr(base, 'model') and hasattr(base.model, 'layers'):
             return base.model.layers
         if hasattr(base, 'layers'):
@@ -413,9 +430,10 @@ class LLMGraphModel(nn.Module):
 
     def _make_patched_self_attn_forward(self, attn_module, original_forward):
         def patched_forward(hidden_states, *args, **kwargs):
-            use_macro = (
-                self.current_delta_h_g is not None
-                and torch.tanh(self.macro_bias.alpha_macro).abs() >= GraphMacroBias._GATE_EPS
+            # 有图上下文时走 Macro 路径；训练时即使 alpha≈0 也要进入，保证参数参与 loss
+            gate = torch.tanh(self.macro_bias.alpha_macro)
+            use_macro = self.current_delta_h_g is not None and (
+                self.training or gate.abs() >= GraphMacroBias._GATE_EPS
             )
             if not use_macro:
                 return original_forward(hidden_states, *args, **kwargs)
@@ -644,6 +662,13 @@ class LLMGraphModel(nn.Module):
             max_length=self.max_txt_len,
         ).to(_dev)
 
+        # Gemma3: eos 含 <eos> 与 <end_of_turn>；显式传入避免只生成特殊符被 decode 成空串
+        eos_id = self.tokenizer.eos_token_id
+        eos_ids = eos_id if isinstance(eos_id, list) else [eos_id]
+        end_of_turn_id = self.tokenizer.convert_tokens_to_ids('<end_of_turn>')
+        if isinstance(end_of_turn_id, int) and end_of_turn_id >= 0 and end_of_turn_id not in eos_ids:
+            eos_ids = eos_ids + [end_of_turn_id]
+
         with self.maybe_autocast():
             output_ids = self.llm.generate(
                 input_ids=enc.input_ids,
@@ -654,14 +679,19 @@ class LLMGraphModel(nn.Module):
                 top_p=None,
                 use_cache=True,
                 pad_token_id=self.tokenizer.pad_token_id,
+                eos_token_id=eos_ids,
             )
 
         self._graph_kv = None
         self.current_delta_h_g = None
 
-        # 只截取新生成的 token
+        # 只截取新生成的 token；保留特殊符再交给 parse_binary_pred 清洗
         new_ids = output_ids[:, enc.input_ids.shape[1]:]
-        preds   = self.tokenizer.batch_decode(new_ids, skip_special_tokens=True)
+        preds = self.tokenizer.batch_decode(new_ids, skip_special_tokens=False)
+        preds = [
+            p.replace('<pad>', '').replace('<eos>', '').replace('<end_of_turn>', '').strip()
+            for p in preds
+        ]
 
         return {
             'id': batch['id'],

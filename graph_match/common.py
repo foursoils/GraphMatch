@@ -29,7 +29,14 @@ def parse_binary_pred(text: str) -> int:
     """从生成文本解析 0/1；失败返回 -1。"""
     if not text:
         return -1
-    cleaned = text.strip().lower()
+    cleaned = (
+        text.strip()
+        .lower()
+        .replace('<end_of_turn>', ' ')
+        .replace('<eos>', ' ')
+        .replace('<pad>', ' ')
+        .strip()
+    )
     if cleaned in ('1', 'yes'):
         return 1
     if cleaned in ('0', 'no'):
@@ -81,8 +88,20 @@ def load_prompt(path: str, fallback: str) -> str:
 
 
 def maybe_relaunch_multigpu(section: str, config_default: str = 'configs/graph_match.yaml'):
-    """多卡时在导入 torch 前自动拉起 accelerate launch。"""
-    if __name__ != '__main__' or any(k in os.environ for k in ('RANK', 'LOCAL_RANK', 'WORLD_SIZE')):
+    """多卡时在导入 torch 前自动拉起 accelerate launch。
+
+    注意：本函数定义在 common.py，不能用本模块的 ``__name__`` 判断是否为主入口；
+    应检查调用方（train.py / evaluate.py）的 ``__name__``。
+    """
+    import inspect
+
+    # 已在 accelerate 子进程中，避免重复拉起
+    if any(k in os.environ for k in ('RANK', 'LOCAL_RANK', 'WORLD_SIZE')):
+        return
+
+    # 仅当由 python train.py / python -m ... 直接启动时才自重启
+    caller = inspect.currentframe().f_back
+    if caller is None or caller.f_globals.get('__name__') != '__main__':
         return
 
     proj_root = get_project_root()
@@ -113,8 +132,10 @@ def maybe_relaunch_multigpu(section: str, config_default: str = 'configs/graph_m
     os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_ids)
     cmd = [
         sys.executable, '-m', 'accelerate.commands.launch',
+        '--multi_gpu',
         f'--num_processes={len(gpus)}',
         '--num_machines=1',
+        f'--gpu_ids={gpu_ids}',
         f'--mixed_precision={train_cfg.get("mixed_precision", "bf16")}',
         '--dynamo_backend=no',
         sys.argv[0],
