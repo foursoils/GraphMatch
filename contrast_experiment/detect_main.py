@@ -2,7 +2,7 @@
 对比实验主程序
 ==============
 功能：
-  - 支持 vLLM / API / NLI 三种推理引擎
+  - 支持 vLLM / API 两种推理引擎
   - 读取各数据集下 processed_data/with_id.parquet 文件
   - 对每条 (doc, claim) 进行幻觉检测
   - 将预测结果作为新列追加后保存为 parquet 文件
@@ -54,7 +54,7 @@ def process_dataset(
     output_path: str,
     engine,
     engine_type: str,
-    pm: HalluPromptManager | None,
+    pm: HalluPromptManager,
     save_every: int = 100,
 ):
     """对单个数据集进行幻觉检测推理并保存结果。"""
@@ -118,16 +118,13 @@ def process_dataset(
                 pbar.set_postfix({"已保存": total_saved, "解析失败": parse_fail_count})
 
     # ---------------------------------------------------------------
-    # vLLM / NLI 模式：全量一次性推理，单次保存
+    # vLLM 模式：全量一次性推理，单次保存
     # ---------------------------------------------------------------
     else:
-        if engine_type == 'nli':
-            all_inputs = [(row['doc'], row['claim']) for row in rows]
-        else:
-            all_inputs = [
-                pm.get_messages(doc=row['doc'], claim=row['claim'])
-                for row in rows
-            ]
+        all_inputs = [
+            pm.get_messages(doc=row['doc'], claim=row['claim'])
+            for row in rows
+        ]
 
         raw_outputs = engine.batch_infer(all_inputs)
 
@@ -176,11 +173,8 @@ def main():
     # ---- 引擎类型 ----
     engine_type = config['inference'].get('engine_type', 'vllm').lower()
 
-    # ---- 提示词管理器（NLI 不需要）----
-    pm = None
-    if engine_type != 'nli':
-        prompts_dir = resolve_path("prompts/hallu_detect")
-        pm = HalluPromptManager(prompts_dir)
+    prompts_dir = resolve_path("prompts/hallu_detect")
+    pm = HalluPromptManager(prompts_dir)
 
     # ---- 加载推理引擎 ----
     print(f"[Init] 加载推理引擎: {engine_type} ...")

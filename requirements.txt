@@ -35,8 +35,5 @@ filelock==3.29.0
 regex==2026.4.4
 packaging==26.0
 
-# ===== Sentence Embedding (graph_match_nli/dataset.py) =====
-sentence-transformers==5.4.1
-
 # ===== 训练加速 =====
 # pip install flash-attn --no-build-isolation

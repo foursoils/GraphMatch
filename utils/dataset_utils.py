@@ -7,28 +7,21 @@ from torch_geometric.data import Data
 from utils.path_utils import log_rank0
 
 # ---------------------------------------------------------------------------
-# PairData：GMN 需要的 claim/doc 配对图格式，统一支持 NLI 模型的 token keys 批处理
+# PairData：GMN 需要的 claim/doc 配对图格式
 # ---------------------------------------------------------------------------
 class PairData(Data):
-    """将 claim 图 (s) 和 doc 图 (t) 打包成一个 PyG Data 对象，供 GMN 使用。
-    同时支持将 input_ids 等 token 张量也打包进 Data 中。
-    """
-    _TOKEN_KEYS = {'input_ids', 'attention_mask', 'token_type_ids'}
+    """将 claim 图 (s) 和 doc 图 (t) 打包成一个 PyG Data 对象，供 GMN 使用。"""
 
     def __inc__(self, key, value, *args, **kwargs):
         if key == 'edge_index_s':
             return self.x_s.size(0)
         if key == 'edge_index_t':
             return self.x_t.size(0)
-        if key in self._TOKEN_KEYS:
-            return 0  # token id 不需要偏移
         return super().__inc__(key, value, *args, **kwargs)
 
     def __cat_dim__(self, key, value, *args, **kwargs):
         if key in ('edge_index_s', 'edge_index_t'):
             return 1
-        if key in self._TOKEN_KEYS:
-            return None  # None → PyG 会 stack 成新维度（dim=0），得到 [B, seq]
         return super().__cat_dim__(key, value, *args, **kwargs)
 
 
@@ -166,7 +159,7 @@ def build_single_graph(
         x = feats[f'{graph_key}_x'].float()
         e = feats[f'{graph_key}_e'].float()
     elif text_emb_cache is not None:
-        # 使用预编码缓存 (如 NLI 的在线缓存)
+        # 使用预编码文本缓存
         if len(nodes) == 0:
             emb_dim = len(next(iter(text_emb_cache.values()))) if text_emb_cache else 1024
             return (

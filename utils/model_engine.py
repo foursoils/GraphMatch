@@ -2,7 +2,7 @@ import os
 import re
 import json
 import concurrent.futures
-from typing import List, Union, Tuple
+from typing import List, Union
 
 # ---------------------------------------------------------------------------
 # Centralized Utilities
@@ -163,90 +163,15 @@ class APIEngine:
         return results
 
 
-class NLIEngine:
-    """
-    Runs sequence classification models (BERT/DeBERTa/RoBERTa) for NLI verification.
-    """
-    
-    def __init__(self, config: dict):
-        import torch
-        from transformers import AutoTokenizer, AutoModelForSequenceClassification
-        from utils.path_utils import resolve_path
-        
-        model_path = config.get('inference', {}).get('nli_model_path')
-        if not model_path:
-            raise ValueError("NLI model path must be configured in 'inference.nli_model_path'")
-            
-        model_path = resolve_path(model_path)
-        print(f"[NLI] 加载模型: {model_path}")
-        
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
-        self.model = AutoModelForSequenceClassification.from_pretrained(model_path)
-        self.model.eval()
-        
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.model = self.model.to(self.device)
-        print(f"[NLI] 模型已加载到: {self.device}")
-        
-        self.max_length = config.get('inference', {}).get('nli_max_length', 512)
-        
-        # Detect entailment class ID from model config's id2label
-        _entail_keywords = {"entailment", "supported", "support", "yes", "true"}
-        id2label = getattr(self.model.config, 'id2label', {})
-        auto_id = None
-        for idx, lbl in id2label.items():
-            if str(lbl).lower().strip() in _entail_keywords:
-                auto_id = int(idx)
-                break
-                
-        manual_id = config.get('inference', {}).get('nli_entailment_id', None)
-        if manual_id is not None:
-            self.entailment_id = int(manual_id)
-            print(f"[NLI] 使用手动配置的 entailment_id={self.entailment_id}")
-        elif auto_id is not None:
-            self.entailment_id = auto_id
-            print(f"[NLI] 自动检测 entailment_id={self.entailment_id} (label='{id2label[auto_id]}')")
-        else:
-            self.entailment_id = 1
-            print(f"[NLI] 未能自动检测，使用默认 entailment_id={self.entailment_id}，id2label={id2label}")
-            
-        self._torch = torch
-        
-    def batch_infer(self, inputs: List[Tuple[str, str]]) -> List[str]:
-        """
-        inputs: List of (doc, claim) tuples
-        Returns: List of "0" or "1" strings
-        """
-        docs = [item[0] for item in inputs]
-        claims = [item[1] for item in inputs]
-        
-        encoded = self.tokenizer(
-            docs,
-            claims,
-            padding=True,
-            truncation=True,
-            max_length=self.max_length,
-            return_tensors='pt',
-        ).to(self.device)
-        
-        with self._torch.no_grad():
-            logits = self.model(**encoded).logits
-            
-        preds = logits.argmax(dim=-1).cpu().tolist()
-        return ["1" if p == self.entailment_id else "0" for p in preds]
-
-
-def build_engine(config: dict) -> Union[VLLMEngine, APIEngine, NLIEngine]:
+def build_engine(config: dict) -> Union[VLLMEngine, APIEngine]:
     """Unified factory function to build model engines based on engine_type."""
     engine_type = config.get('inference', {}).get('engine_type', 'vllm').lower()
     if engine_type == 'vllm':
         return VLLMEngine(config)
     elif engine_type == 'api':
         return APIEngine(config)
-    elif engine_type == 'nli':
-        return NLIEngine(config)
     else:
-        raise ValueError(f"Unsupported engine_type: '{engine_type}'. Choose 'vllm', 'api', or 'nli'.")
+        raise ValueError(f"Unsupported engine_type: '{engine_type}'. Choose 'vllm' or 'api'.")
 
 # ---------------------------------------------------------------------------
 # Specialized Knowledge Graph Extraction Engine

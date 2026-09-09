@@ -27,7 +27,7 @@ hallu_detect:
     enable_thinking: false
 
   inference:
-    engine_type: "vllm" # "vllm" | "api" | "nli"
+    engine_type: "vllm" # "vllm" | "api"
 
     # vLLM 参数（engine_type="vllm" 时生效）
     vllm_model_path: "../models/llms/Qwen3-30B"
@@ -43,10 +43,5 @@ hallu_detect:
     api_model_name: "claude-sonnet-4-6"
     api_max_workers: 5
     save_every_n_items: 70
-
-    # NLI 参数（engine_type="nli" 时生效）
-    nli_model_path: "../models/nlis/DeBERTa-v3-base"
-    nli_max_length: 512
-    # nli_entailment_id: 1    # 3-class: entailment=2; 2-class: entailment=1
 
     test_limit: 0

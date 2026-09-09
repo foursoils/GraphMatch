@@ -52,11 +52,8 @@ def main():
     output_filename     = config['data'].get('output_filename', 'contrast_result.parquet')
     engine_type         = config['inference'].get('engine_type', 'vllm').lower()
 
-    # ---- 提示词管理器（NLI 不需要）----
-    pm = None
-    if engine_type != 'nli':
-        prompts_dir = resolve_path("prompts/hallu_detect")
-        pm = HalluPromptManager(prompts_dir)
+    prompts_dir = resolve_path("prompts/hallu_detect")
+    pm = HalluPromptManager(prompts_dir)
 
     # 懒加载 engine（只有当真的发现了失败样本时才加载庞大的模型）
     engine = None
@@ -101,13 +98,10 @@ def main():
 
             # 构建输入
             rows = df.loc[failed_indices].to_dict('records')
-            if engine_type == 'nli':
-                inputs = [(row['doc'], row['claim']) for row in rows]
-            else:
-                inputs = [
-                    pm.get_messages(doc=row['doc'], claim=row['claim'])
-                    for row in rows
-                ]
+            inputs = [
+                pm.get_messages(doc=row['doc'], claim=row['claim'])
+                for row in rows
+            ]
 
             # 推理
             raw_outputs = engine.batch_infer(inputs)

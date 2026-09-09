@@ -7,7 +7,7 @@ GraphMatch 将 claim 与 evidence document 表示为关系图，经图匹配网�
 - **Macro 通路**：在 **Self-Attention 内部**，以 claim–doc 图差异构造 non-uniform attention bias，调制 token 间的因果自注意力分布；
 - **Micro 通路**：在 **Self-Attention 输出之后、FFN 之前**，以 Cross-Attention 让 text token 检索 claim/doc 图节点，实现 token–entity 对齐。
 
-与 NLI 分类版（DeBERTa + [CLS] 分类头）不同，LLM 版通过 **SFT + 自回归生成** 输出 `0`/`1` 判断，基座权重冻结，从 `inject_layer` 起应用 **LoRA** 微调。
+通过 **SFT + 自回归生成** 输出 `0`/`1` 判断，基座权重冻结，从 `inject_layer` 起应用 **LoRA** 微调。
 
 ### 第 $k$ 层前向流程（Gemma Decoder Layer）
 
@@ -126,7 +126,7 @@ $$
 2. Chat prompt → `llm.generate(max_new_tokens=6, do_sample=False)`
 3. `parse_binary_pred()` 从生成文本提取 `0`/`1`
 
-LLM 版上下文窗口较长（2048），通常无需 NLI 版的 chunk+max 分块；超长输入在 tokenize 时截断。
+上下文窗口较长（2048），超长输入在 tokenize 时截断。
 
 批量推理：`python -m graph_match.evaluate`，结果写入各数据集 `our_results/`。指标由 `evaluation/evaluate.py` 计算，主指标 **BAcc**。
 
@@ -142,18 +142,3 @@ python -m graph_match.evaluate --config configs/graph_match.yaml --ckpt models/g
 # 评估
 python evaluation/evaluate.py --config configs/evaluation.yaml
 ```
-
----
-
-### 5. 与 NLI 版（DeBERTa）的对应关系
-
-| 维度 | NLI 版（论文实验） | LLM 版（本实现） |
-|------|-------------------|-----------------|
-| Backbone | DeBERTa-v3-large | Gemma-3-1b-it |
-| 注入设计 | Macro SA bias + Micro Cross-Attn | **相同** |
-| 输出 | [CLS] + 分类头 | 生成 `0`/`1` |
-| 训练 loss | NLI 交叉熵 | SFT + 可选 GMN aux |
-| 微调 | 冻结前 12 层 + 后层微调 | LoRA + 图模块 |
-| 长文档 | chunk + max(prob) | 长上下文截断 / 整段输入 |
-
-双尺度注入机制与 backbone 无关；NLI → LLM 迁移时保留 Macro/Micro 设计，替换输入格式、损失函数与推理协议即可。

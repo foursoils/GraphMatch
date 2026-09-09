@@ -10,9 +10,11 @@ GraphMatch/
 ├── appendix/                  # 附录 (token 计数分析等)
 ├── configs/                   # 配置文件目录
 │   ├── ablation.yaml
+│   ├── evaluation.yaml
 │   ├── graph_gen.yaml
+│   ├── graph_match.yaml
 │   └── hallu_detect.yaml
-├── contrast_experiment/       # 对比实验代码
+├── contrast_experiment/       # 对比实验代码（vLLM / API）
 │   ├── detect_main.py
 │   └── detect_retry.py
 ├── data/                      # 数据集目录 (包含各个数据集的 parquet 文件和 embeddings)
@@ -25,11 +27,10 @@ GraphMatch/
 ├── graph_generate/            # 图谱生成引擎
 │   ├── extraction_main.py
 │   └── retry_main.py
-├── graph_match_nli/           # 图匹配模型及训练代码 (GMN + DeBERTa NLI)
+├── graph_match/               # GraphMatch 训练与推理 (GMN + LLM 双尺度注入)
 │   ├── dataset.py
 │   ├── evaluate.py
 │   ├── model.py
-│   ├── nli_labels.py
 │   └── train.py
 ├── models/                    # 本地模型目录 (权重文件已通过规则忽略)
 ├── prompts/                   # System / User 提示词模板
