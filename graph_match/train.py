@@ -120,7 +120,10 @@ def train():
     args = parser.parse_args()
 
     config_path = resolve_path(args.config)
-    config = load_config(config_path)
+    run_training(load_config(config_path), config_path)
+
+
+def run_training(config, config_path):
     data_cfg, model_cfg, train_cfg = config['data'], config['model'], config['training']
 
     # 子进程里不要改写 CUDA_VISIBLE_DEVICES（accelerate 已按 local_rank 分配）
@@ -281,6 +284,7 @@ def _run_training_loop(
                 best_bacc, no_improve = bacc, 0
                 m = accelerator.unwrap_model(model)
                 ckpt = {
+                    'injection_mode': m.injection_mode,
                     'epoch': epoch, 'val_bacc': bacc, 'train_loss': epoch_loss / n,
                     'gmn': m.gmn.state_dict(),
                     'projector': m.projector.state_dict(),

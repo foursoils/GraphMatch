@@ -163,6 +163,9 @@ class LLMGraphModel(nn.Module):
     def __init__(self, config: dict, device: torch.device = None, apply_lora: bool = True):
         super().__init__()
         model_cfg  = config['model']
+        self.injection_mode = model_cfg.get('injection_mode', 'both')
+        if self.injection_mode not in ('both', 'macro_only', 'micro_only'):
+            raise ValueError(f'未知注入模式: {self.injection_mode}')
         gmn_cfg    = config['gmn']
         lora_cfg   = config['lora']
         train_cfg  = config['training']
@@ -360,20 +363,13 @@ class LLMGraphModel(nn.Module):
             return layer.self_attn
         raise RuntimeError("Decoder layer 缺少 self_attn，请检查 Gemma 模型结构。")
 
-    @staticmethod
-    def _repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-        if n_rep == 1:
-            return hidden_states
-        b, n_kv, s, d = hidden_states.shape
-        hidden_states = hidden_states[:, :, None, :, :].expand(b, n_kv, n_rep, s, d)
-        return hidden_states.reshape(b, n_kv * n_rep, s, d)
-
-    def _self_attn_with_macro(self, attn_module, hidden_states, position_embeddings,
-                               attention_mask, past_key_values, **kwargs):
+    def _self_attn_with_macro(self, attn_module, hidden_states, position_embeddings=None,
+                              attention_mask=None, past_key_values=None, **kwargs):
         """Gemma3/Llama 风格 self-attn，在 Softmax 前注入 Macro bias。"""
         from transformers.models.gemma3.modeling_gemma3 import (
             apply_rotary_pos_emb,
             eager_attention_forward,
+            repeat_kv,
         )
         from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -393,14 +389,12 @@ class LLMGraphModel(nn.Module):
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
         if past_key_values is not None:
-            cache_kwargs = {k: kwargs[k] for k in ('cache_position',) if k in kwargs}
             key_states, value_states = past_key_values.update(
-                key_states, value_states, attn_module.layer_idx, cache_kwargs
+                key_states, value_states, attn_module.layer_idx
             )
 
-        num_kv_heads = getattr(attn_module, 'num_key_value_heads', self.num_heads)
-        num_kv_groups = self.num_heads // num_kv_heads
-        key_for_bias = self._repeat_kv(key_states, num_kv_groups)
+        # 与 Gemma 3 原生 GQA 使用相同的 KV 分组，每个 query head 独立计算偏置。
+        key_for_bias = repeat_kv(key_states, attn_module.num_key_value_groups)
         macro_bias = self.macro_bias.compute_bias(self.current_delta_h_g, key_for_bias)
         if macro_bias is not None:
             if attention_mask is None:
@@ -437,22 +431,8 @@ class LLMGraphModel(nn.Module):
             )
             if not use_macro:
                 return original_forward(hidden_states, *args, **kwargs)
-            try:
-                position_embeddings = kwargs.get('position_embeddings')
-                if position_embeddings is None and len(args) >= 1:
-                    position_embeddings = args[0]
-                attention_mask = kwargs.get('attention_mask')
-                past_key_values = kwargs.get('past_key_values')
-                return self._self_attn_with_macro(
-                    attn_module,
-                    hidden_states,
-                    position_embeddings,
-                    attention_mask,
-                    past_key_values,
-                    **kwargs,
-                )
-            except Exception:
-                return original_forward(hidden_states, *args, **kwargs)
+            # 仅绑定一次参数。注入失败时直接抛错，避免无提示地跳过 Macro。
+            return self._self_attn_with_macro(attn_module, hidden_states, *args, **kwargs)
         return patched_forward
 
     def _register_inject_hooks(self):
@@ -462,8 +442,18 @@ class LLMGraphModel(nn.Module):
         attn = self._get_self_attn(layers[k])
 
         # Macro：patch self_attn.forward，在 Softmax 前加 logits bias
-        self._orig_attn_forward = attn.forward
-        attn.forward = self._make_patched_self_attn_forward(attn, self._orig_attn_forward)
+        log_rank0(f"[Init] Layer {k} 图注入模式: {self.injection_mode}")
+        if self.injection_mode == 'micro_only':
+            self.macro_bias.requires_grad_(False)
+        else:
+            self._orig_attn_forward = attn.forward
+            attn.forward = self._make_patched_self_attn_forward(attn, self._orig_attn_forward)
+
+        # 保持各实验初始化顺序一致，关闭的分支不参与前向或优化。
+        if self.injection_mode == 'macro_only':
+            self.projector.requires_grad_(False)
+            self.cross_attn_layer.requires_grad_(False)
+            return
 
         # Micro：self_attn 输出 H^(k) 上做 Cross-Attention（SA 后、FFN 前）
         def _micro_hook(module, input, output):
@@ -477,9 +467,6 @@ class LLMGraphModel(nn.Module):
             return injected
 
         self._hook_handles.append(attn.register_forward_hook(_micro_hook))
-        log_rank0(
-            f"[Init] Macro(SA bias) + Micro(Cross-Attn) 已注册到 Layer {k} self_attn。"
-        )
 
     # -----------------------------------------------------------------------
     # 图编码
@@ -490,11 +477,11 @@ class LLMGraphModel(nn.Module):
         GMN 编码 claim/doc PairData，claim 与 doc 节点跨图互相对齐。
 
         返回:
-            padded: [B, N_max, llm_dim]  供 Cross-Attention 注入
+            padded: [B, N_max, llm_dim]  供 Cross-Attention 注入，macro_only 返回 None
             g_c   : [B, gmn_dim]          claim 图全局均值，供辅助分类头使用
             g_d   : [B, gmn_dim]          doc   图全局均值，供辅助分类头使用
         """
-        _dev = torch.device(f"cuda:{self.device_id}")
+        _dev = next(self.gmn.parameters()).device
         pair = data['graph_pair'].to(_dev)
 
         # GMNEncoder: claim/doc 跨图消息传递
@@ -506,10 +493,10 @@ class LLMGraphModel(nn.Module):
         # 计算两图全局特征向量之差（Macro-Level 注入）
         g_c = global_mean_pool(node_c, batch_c, size=batch_size)  # [B, gmn_dim]
         g_d = global_mean_pool(node_d, batch_d, size=batch_size)  # [B, gmn_dim]
-        delta_h_g = g_c - g_d                                     # [B, gmn_dim]
-
-        # 在 model 上暂存，供 hook 访问
-        self.current_delta_h_g = delta_h_g                         # [B, gmn_dim]
+        # 两种消融均保留 GMN 和训练时的图级辅助损失。
+        self.current_delta_h_g = None if self.injection_mode == 'micro_only' else g_c - g_d
+        if self.injection_mode == 'macro_only':
+            return None, g_c, g_d
 
         # 合并节点 → Projector → LLM 维度
         node_all  = self.projector(torch.cat([node_c, node_d], dim=0))  # [N_c+N_d, llm_dim]

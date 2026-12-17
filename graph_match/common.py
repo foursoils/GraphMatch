@@ -117,6 +117,12 @@ def maybe_relaunch_multigpu(section: str, config_default: str = 'configs/graph_m
     with open(config_path, 'r', encoding='utf-8') as f:
         raw = yaml.safe_load(f)
     config = raw.get('graph_match') or raw.get('llm_graph') or {}
+    launch_multigpu(config, section)
+
+
+def launch_multigpu(config, section):
+    if any(k in os.environ for k in ('RANK', 'LOCAL_RANK', 'WORLD_SIZE')):
+        return
     section_cfg = config.get(section, {})
     train_cfg = config.get('training', {})
 

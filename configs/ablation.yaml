@@ -1,5 +1,21 @@
 ablation:
 
+  # 注入通路消融：继承 graph_match.yaml 的 data/model/gmn/lora/training/infer。
+  # 可在对应小节覆盖同名字段，未列出的参数与主实验保持一致。
+  macro_only:
+    data:
+      output_filename: "gemma_3_4b_macro_only.parquet"
+    training:
+      output_dir: "../models/macro_only_gemma"
+      log_dir: "../log/macro_only_gemma"
+
+  micro_only:
+    data:
+      output_filename: "gemma_3_4b_micro_only.parquet"
+    training:
+      output_dir: "../models/micro_only_gemma"
+      log_dir: "../log/micro_only_gemma"
+
   # ===========================================================================
   # kg 消融实验：将三元组图以文本形式（Hard Prompt）注入 vLLM 进行零样本推理
   # 入口：ablation/kg/ablation_main.py  |  重试：ablation/kg/ablation_retry.py

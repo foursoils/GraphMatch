@@ -61,6 +61,9 @@ def _verify_lora_loaded(model, lora_dir: str) -> bool:
 
 def load_checkpoint(model: LLMGraphModel, ckpt_path: str):
     ckpt = torch.load(ckpt_path, map_location='cpu', weights_only=False)
+    mode = ckpt.get('injection_mode', 'both')
+    if mode != model.injection_mode:
+        raise ValueError(f'检查点注入模式 {mode} 与当前模式 {model.injection_mode} 不一致')
     model.gmn.load_state_dict(ckpt['gmn'])
     model.projector.load_state_dict(ckpt['projector'])
     model.cross_attn_layer.load_state_dict(ckpt['cross_attn'])
@@ -74,6 +77,8 @@ def load_checkpoint(model: LLMGraphModel, ckpt_path: str):
 
     lora_dir = os.path.join(os.path.dirname(ckpt_path), 'lora_adapter')
     if not os.path.isdir(lora_dir):
+        if mode != 'both':
+            raise FileNotFoundError(f'消融实验缺少 LoRA 权重: {lora_dir}')
         return
     from peft import PeftModel
     if isinstance(model.llm, PeftModel):
@@ -166,7 +171,10 @@ def main():
     parser.add_argument('--dataset', default=None, help='只评估指定数据集')
     args = parser.parse_args()
 
-    config = load_config(resolve_path(args.config))
+    run_evaluation(load_config(resolve_path(args.config)), args.ckpt, args.dataset)
+
+
+def run_evaluation(config, ckpt=None, dataset=None, result_dir='our_results'):
     data_cfg, model_cfg, train_cfg, infer_cfg = (
         config['data'], config['model'], config['training'], config['infer']
     )
@@ -179,7 +187,7 @@ def main():
 
     accelerator = Accelerator(kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=False)])
     output_dir = resolve_path(train_cfg['output_dir'])
-    ckpt_path = args.ckpt or os.path.join(output_dir, 'best_model.pt')
+    ckpt_path = ckpt or os.path.join(output_dir, 'best_model.pt')
     if not os.path.exists(ckpt_path):
         raise FileNotFoundError(f'检查点不存在: {ckpt_path}')
 
@@ -192,7 +200,7 @@ def main():
     embed_path = resolve_path(model_cfg['embed_model_path'])
     data_root = resolve_path(data_cfg['data_root'])
     out_fname = data_cfg.get('output_filename', 'gemma3_4b.parquet')
-    datasets = [args.dataset] if args.dataset else data_cfg.get('datasets', [])
+    datasets = [dataset] if dataset else data_cfg.get('datasets', [])
 
     for ds_name in datasets:
         if accelerator.is_main_process:
@@ -208,7 +216,7 @@ def main():
                 print(f'  [Skip] 文件不存在: {parquet_path}')
             continue
 
-        output_path = os.path.join(data_root, ds_name, 'our_results', out_fname)
+        output_path = os.path.join(data_root, ds_name, result_dir, out_fname)
         if accelerator.is_main_process:
             print(f'  输入: {parquet_path}\n  输出: {output_path}')
 

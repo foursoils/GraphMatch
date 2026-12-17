@@ -33,6 +33,8 @@ evaluation:
     # - qwen3_4b_kg
     - gemma_3_4b
     - gemma_3_4b_ft
+    - gemma_3_4b_macro_only
+    - gemma_3_4b_micro_only
 
   # 列名配置
   columns:

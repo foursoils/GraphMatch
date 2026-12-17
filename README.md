@@ -5,6 +5,8 @@
 ```text
 GraphMatch/
 ├── ablation/                  # 消融实验代码
+│   ├── injection/             # Macro-only / Micro-only 训练与推理
+│   ├── ft/                    # 纯文本 LoRA 微调
 │   ├── check/                 # 消融检查模型 (gnn.py, graphcheck.py)
 │   └── kg/                    # 知识图谱消融主脚本
 ├── appendix/                  # 附录 (token 计数分析等)
@@ -42,3 +44,28 @@ GraphMatch/
 ├── pip_list.txt               # 环境 pip 列表记录
 └── requirements.txt           # 项目 Python 依赖项
 ```
+
+## 单通路消融实验
+
+在项目根目录执行。两个变体各自训练，再加载各自的最优检查点推理。
+
+```bash
+python -m ablation.injection.train --variant macro_only
+python -m ablation.injection.evaluate --variant macro_only
+python -m ablation.injection.train --variant micro_only
+python -m ablation.injection.evaluate --variant micro_only
+python evaluation/evaluate.py --config configs/evaluation.yaml
+```
+
+默认读取 `configs/ablation.yaml` 的 `ablation.macro_only` 或 `ablation.micro_only`。
+各节按字段覆盖 `configs/graph_match.yaml` 中的 `data`、`model`、`gmn`、`lora`、`training` 和 `infer`。
+例如可在对应变体的 `infer` 下设置 `gpu_ids`、`batch_size` 和 `test_limit`。
+推理支持 `--dataset WiCE` 和 `--ckpt <检查点路径>`，默认加载训练目录内的 `best_model.pt` 和同级 `lora_adapter/`。
+
+| 变体 | 保留的注入通路 | 训练目录 | 日志目录 | 预测文件 |
+|---|---|---|---|---|
+| macro_only | 自注意力图偏置 | models/macro_only_gemma/ | log/macro_only_gemma/ | gemma_3_4b_macro_only.parquet |
+| micro_only | 节点交叉注意力 | models/micro_only_gemma/ | log/micro_only_gemma/ | gemma_3_4b_micro_only.parquet |
+
+两者均保留 GMN、LoRA 和图级辅助损失。预测文件写入 `data/<数据集>/ablation_results/`。
+默认数据集与主实验一致，其中 minicheck 使用验证集，汇总评估按 `configs/evaluation.yaml` 选择八个外部数据集。
